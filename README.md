@@ -7,12 +7,35 @@ instance. Each person runs their own copy with their own token, so all access is
 scoped to your individual Jira/Confluence permissions.
 
 ## Tools
+All tools are **read-only** (HTTP GET).
+
+### Jira
+| Tool | What it does |
+|------|--------------|
+| `jira_search` | Search Jira issues by JQL |
+| `jira_get_issue` | Get one issue by key (with description + comments) |
+| `jira_myself` | Current authenticated user (accountId/name/email) — for `currentUser()` JQL |
+| `jira_list_fields` | List all fields, mapping `customfield_xxxxx` → human names |
+| `jira_list_projects` | List/search projects visible to you |
+| `jira_get_transitions` | Workflow transitions currently available for an issue |
+| `jira_get_changelog` | Change history (who changed what, when) for an issue |
+
+### Jira Agile (boards & sprints)
+| Tool | What it does |
+|------|--------------|
+| `jira_get_boards` | List Agile boards (Scrum/Kanban) |
+| `jira_get_sprints` | List sprints for a board (Scrum boards only) |
+| `jira_sprint_issues` | List the issues in a sprint |
+
+### Confluence
 | Tool | What it does |
 |------|--------------|
 | `confluence_search` | Search Confluence by CQL |
 | `confluence_get_page` | Get one page/blog by ID (with body) |
-| `jira_search` | Search Jira issues by JQL |
-| `jira_get_issue` | Get one issue by key (with comments) |
+| `confluence_get_page_by_title` | Get a page by space key + exact title (with body) |
+| `confluence_list_spaces` | List spaces visible to you |
+| `confluence_get_page_children` | List immediate child pages of a page |
+| `confluence_get_comments` | List comments on a page (with bodies) |
 
 ## Prerequisites
 - **Python 3.12+** with the Windows `py` launcher.

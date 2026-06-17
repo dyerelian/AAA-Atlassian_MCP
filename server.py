@@ -161,6 +161,123 @@ def confluence_get_page(page_id: str) -> str:
     )
 
 
+@mcp.tool()
+def confluence_list_spaces(limit: int = 25) -> str:
+    """List Confluence spaces visible to you.
+
+    Args:
+        limit: Max number of results (1-100).
+    """
+    data = _get("/wiki/rest/api/space", {"limit": max(1, min(limit, 100))})
+    if isinstance(data, str):
+        return data
+
+    spaces = [
+        {
+            "key": s.get("key"),
+            "name": s.get("name"),
+            "type": s.get("type"),
+            "url": f"https://{SITE}/wiki{(s.get('_links', {}) or {}).get('webui', '')}",
+        }
+        for s in data.get("results", [])
+    ]
+    return _dump({"count": len(spaces), "spaces": spaces})
+
+
+@mcp.tool()
+def confluence_get_page_by_title(space_key: str, title: str) -> str:
+    """Fetch a Confluence page by its space key and exact title, including body.
+
+    Args:
+        space_key: The space key, e.g. 'BDERS'.
+        title: The exact page title.
+    """
+    data = _get(
+        "/wiki/rest/api/content",
+        {
+            "spaceKey": space_key,
+            "title": title,
+            "expand": "body.storage,version,space",
+        },
+    )
+    if isinstance(data, str):
+        return data
+
+    results = data.get("results", [])
+    if not results:
+        return f"No page found in space '{space_key}' with title '{title}'."
+
+    page = results[0]
+    body = (page.get("body", {}).get("storage", {}) or {}).get("value", "")
+    return _dump(
+        {
+            "id": page.get("id"),
+            "type": page.get("type"),
+            "title": page.get("title"),
+            "space": (page.get("space", {}) or {}).get("key"),
+            "version": (page.get("version", {}) or {}).get("number"),
+            "url": f"https://{SITE}/wiki{(page.get('_links', {}) or {}).get('webui', '')}",
+            "body_storage_html": body,
+        }
+    )
+
+
+@mcp.tool()
+def confluence_get_page_children(page_id: str, limit: int = 25) -> str:
+    """List the immediate child pages of a Confluence page.
+
+    Args:
+        page_id: The numeric content ID of the parent page.
+        limit: Max number of results (1-100).
+    """
+    data = _get(
+        f"/wiki/rest/api/content/{page_id}/child/page",
+        {"limit": max(1, min(limit, 100))},
+    )
+    if isinstance(data, str):
+        return data
+
+    children = [
+        {
+            "id": c.get("id"),
+            "title": c.get("title"),
+            "type": c.get("type"),
+            "url": f"https://{SITE}/wiki{(c.get('_links', {}) or {}).get('webui', '')}",
+        }
+        for c in data.get("results", [])
+    ]
+    return _dump({"count": len(children), "children": children})
+
+
+@mcp.tool()
+def confluence_get_comments(page_id: str, limit: int = 25) -> str:
+    """List comments on a Confluence page, including their bodies.
+
+    Args:
+        page_id: The numeric content ID of the page.
+        limit: Max number of results (1-100).
+    """
+    data = _get(
+        f"/wiki/rest/api/content/{page_id}/child/comment",
+        {"limit": max(1, min(limit, 100)), "expand": "body.storage,version"},
+    )
+    if isinstance(data, str):
+        return data
+
+    comments = [
+        {
+            "id": c.get("id"),
+            "title": c.get("title"),
+            "version": (c.get("version", {}) or {}).get("number"),
+            "body_storage_html": (c.get("body", {}).get("storage", {}) or {}).get(
+                "value", ""
+            ),
+        }
+        for c in data.get("results", [])
+    ]
+    return _dump({"count": len(comments), "comments": comments})
+
+
 # --------------------------------------------------------------------------- #
 # Jira tools
 # --------------------------------------------------------------------------- #
@@ -243,6 +360,226 @@ def jira_get_issue(issue_key: str) -> str:
             "url": f"https://{SITE}/browse/{data.get('key')}",
         }
     )
+
+
+@mcp.tool()
+def jira_myself() -> str:
+    """Return the current authenticated Jira user (accountId, name, email).
+
+    Useful for building JQL such as 'assignee = currentUser()'.
+    """
+    data = _get("/rest/api/3/myself", {})
+    if isinstance(data, str):
+        return data
+
+    return _dump(
+        {
+            "accountId": data.get("accountId"),
+            "displayName": data.get("displayName"),
+            "email": data.get("emailAddress"),
+            "active": data.get("active"),
+            "timeZone": data.get("timeZone"),
+        }
+    )
+
+
+@mcp.tool()
+def jira_list_fields() -> str:
+    """List all Jira fields, mapping custom field IDs to human-readable names.
+
+    Helps interpret 'customfield_xxxxx' values returned by jira_get_issue.
+    """
+    data = _get("/rest/api/3/field", {})
+    if isinstance(data, str):
+        return data
+
+    fields = [
+        {
+            "id": fld.get("id"),
+            "name": fld.get("name"),
+            "custom": fld.get("custom"),
+            "type": (fld.get("schema", {}) or {}).get("type"),
+        }
+        for fld in (data if isinstance(data, list) else [])
+    ]
+    return _dump({"count": len(fields), "fields": fields})
+
+
+@mcp.tool()
+def jira_list_projects(query: str = "", limit: int = 25) -> str:
+    """List/search Jira projects visible to you.
+
+    Args:
+        query: Optional text to filter by project name or key.
+        limit: Max number of results (1-100).
+    """
+    params = {"maxResults": max(1, min(limit, 100))}
+    if query:
+        params["query"] = query
+    data = _get("/rest/api/3/project/search", params)
+    if isinstance(data, str):
+        return data
+
+    projects = [
+        {
+            "key": p.get("key"),
+            "name": p.get("name"),
+            "id": p.get("id"),
+            "type": p.get("projectTypeKey"),
+            "lead": (p.get("lead", {}) or {}).get("displayName"),
+        }
+        for p in data.get("values", [])
+    ]
+    return _dump({"total": data.get("total", len(projects)), "projects": projects})
+
+
+@mcp.tool()
+def jira_get_transitions(issue_key: str) -> str:
+    """List the workflow transitions currently available for a Jira issue.
+
+    Args:
+        issue_key: The issue key, e.g. 'BE-1234'.
+    """
+    data = _get(f"/rest/api/3/issue/{issue_key}/transitions", {})
+    if isinstance(data, str):
+        return data
+
+    transitions = [
+        {
+            "id": t.get("id"),
+            "name": t.get("name"),
+            "to_status": (t.get("to", {}) or {}).get("name"),
+        }
+        for t in data.get("transitions", [])
+    ]
+    return _dump({"count": len(transitions), "transitions": transitions})
+
+
+@mcp.tool()
+def jira_get_changelog(issue_key: str, limit: int = 25) -> str:
+    """Fetch the change history (who changed what, when) for a Jira issue.
+
+    Args:
+        issue_key: The issue key, e.g. 'BE-1234'.
+        limit: Max number of history entries (1-100).
+    """
+    data = _get(
+        f"/rest/api/3/issue/{issue_key}/changelog",
+        {"maxResults": max(1, min(limit, 100))},
+    )
+    if isinstance(data, str):
+        return data
+
+    history = [
+        {
+            "author": (entry.get("author", {}) or {}).get("displayName"),
+            "created": entry.get("created"),
+            "changes": [
+                {
+                    "field": it.get("field"),
+                    "from": it.get("fromString"),
+                    "to": it.get("toString"),
+                }
+                for it in entry.get("items", [])
+            ],
+        }
+        for entry in data.get("values", [])
+    ]
+    return _dump({"total": data.get("total", len(history)), "history": history})
+
+
+# --------------------------------------------------------------------------- #
+# Jira Agile (boards & sprints) tools
+# --------------------------------------------------------------------------- #
+@mcp.tool()
+def jira_get_boards(query: str = "", limit: int = 25) -> str:
+    """List Agile boards (Scrum/Kanban) visible to you.
+
+    Args:
+        query: Optional text to filter by board name.
+        limit: Max number of results (1-100).
+    """
+    params = {"maxResults": max(1, min(limit, 100))}
+    if query:
+        params["name"] = query
+    data = _get("/rest/agile/1.0/board", params)
+    if isinstance(data, str):
+        return data
+
+    boards = [
+        {
+            "id": b.get("id"),
+            "name": b.get("name"),
+            "type": b.get("type"),
+            "project": (b.get("location", {}) or {}).get("projectKey"),
+        }
+        for b in data.get("values", [])
+    ]
+    return _dump({"total": data.get("total", len(boards)), "boards": boards})
+
+
+@mcp.tool()
+def jira_get_sprints(board_id: int, state: str = "active", limit: int = 25) -> str:
+    """List sprints for an Agile board.
+
+    Args:
+        board_id: The numeric board ID (see jira_get_boards).
+        state: Sprint state filter: 'active', 'future', 'closed', or '' for all.
+        limit: Max number of results (1-100).
+    """
+    params = {"maxResults": max(1, min(limit, 100))}
+    if state:
+        params["state"] = state
+    data = _get(f"/rest/agile/1.0/board/{board_id}/sprint", params)
+    if isinstance(data, str):
+        return data
+
+    sprints = [
+        {
+            "id": s.get("id"),
+            "name": s.get("name"),
+            "state": s.get("state"),
+            "startDate": s.get("startDate"),
+            "endDate": s.get("endDate"),
+        }
+        for s in data.get("values", [])
+    ]
+    return _dump({"count": len(sprints), "sprints": sprints})
+
+
+@mcp.tool()
+def jira_sprint_issues(sprint_id: int, limit: int = 25) -> str:
+    """List the issues in a sprint.
+
+    Args:
+        sprint_id: The numeric sprint ID (see jira_get_sprints).
+        limit: Max number of results (1-100).
+    """
+    data = _get(
+        f"/rest/agile/1.0/sprint/{sprint_id}/issue",
+        {
+            "maxResults": max(1, min(limit, 100)),
+            "fields": "summary,status,issuetype,assignee,priority,updated",
+        },
+    )
+    if isinstance(data, str):
+        return data
+
+    issues = []
+    for issue in data.get("issues", []):
+        f = issue.get("fields", {}) or {}
+        issues.append(
+            {
+                "key": issue.get("key"),
+                "summary": f.get("summary"),
+                "type": (f.get("issuetype", {}) or {}).get("name"),
+                "status": (f.get("status", {}) or {}).get("name"),
+                "assignee": (f.get("assignee", {}) or {}).get("displayName"),
+                "updated": f.get("updated"),
+                "url": f"https://{SITE}/browse/{issue.get('key')}",
+            }
+        )
+    return _dump({"count": len(issues), "issues": issues})
 
 
 if __name__ == "__main__":
