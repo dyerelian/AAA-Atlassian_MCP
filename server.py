@@ -1,5 +1,5 @@
 """
-Self-hosted, read-only Atlassian (Jira + Confluence) MCP server.
+Self-hosted Atlassian (Jira + Confluence) MCP server with read and write tools.
 
 Talks DIRECTLY to your Atlassian Cloud REST APIs over HTTPS using a Personal
 API token (HTTP Basic auth). No third-party MCP relay, no app install on the
@@ -44,7 +44,7 @@ TOKEN = os.environ.get("ATLASSIAN_API_TOKEN", "").strip()
 # Cap how much text any single tool returns so we never blow up the context.
 MAX_CHARS = 20_000
 
-mcp = FastMCP("atlassian-readonly")
+mcp = FastMCP("atlassian")
 
 
 def _require_config() -> str | None:
@@ -98,6 +98,63 @@ def _get(path: str, params: dict) -> dict | str:
         return r.json()
     except ValueError:
         return f"Non-JSON response from {path}: {r.text[:500]}"
+
+
+def _write(method: str, path: str, json_body: dict, params: dict | None = None) -> dict | str:
+    """POST/PUT helper with uniform error handling, mirroring _get.
+
+    Returns parsed JSON on success, {} for empty (204) bodies, or an error str.
+    """
+    cfg_err = _require_config()
+    if cfg_err:
+        return cfg_err
+    try:
+        with _client() as c:
+            r = c.request(
+                method,
+                path,
+                json=json_body,
+                params=params,
+                headers={"Content-Type": "application/json"},
+            )
+    except httpx.HTTPError as exc:
+        return f"Network error calling {path}: {exc}"
+    if r.status_code >= 400:
+        return f"HTTP {r.status_code} from {path}: {r.text[:500]}"
+    if r.status_code == 204 or not r.content:
+        return {}
+    try:
+        return r.json()
+    except ValueError:
+        return f"Non-JSON response from {path}: {r.text[:500]}"
+
+
+def _post(path: str, json_body: dict, params: dict | None = None) -> dict | str:
+    """POST helper. Returns parsed JSON (or {} for empty body) or error str."""
+    return _write("POST", path, json_body, params)
+
+
+def _put(path: str, json_body: dict, params: dict | None = None) -> dict | str:
+    """PUT helper. Returns parsed JSON (or {} for empty body) or error str."""
+    return _write("PUT", path, json_body, params)
+
+
+def _text_to_adf(text: str) -> dict:
+    """Wrap plain text into a minimal Atlassian Document Format (ADF) doc.
+
+    Jira Cloud REST v3 requires comment/description bodies in ADF, not strings.
+    Splits on blank lines into separate paragraphs; empty input yields an empty
+    paragraph so the body is always valid ADF.
+    """
+    blocks = [b for b in text.split("\n\n")] if text else [""]
+    content = [
+        {
+            "type": "paragraph",
+            "content": ([{"type": "text", "text": block}] if block else []),
+        }
+        for block in blocks
+    ]
+    return {"type": "doc", "version": 1, "content": content}
 
 
 # --------------------------------------------------------------------------- #
@@ -276,6 +333,130 @@ def confluence_get_comments(page_id: str, limit: int = 25) -> str:
         for c in data.get("results", [])
     ]
     return _dump({"count": len(comments), "comments": comments})
+
+
+# --------------------------------------------------------------------------- #
+# Confluence write tools
+# --------------------------------------------------------------------------- #
+@mcp.tool()
+def confluence_create_page(
+    space_key: str,
+    title: str,
+    body_html: str,
+    parent_id: str = "",
+) -> str:
+    """Create a new Confluence page.
+
+    Args:
+        space_key: The space key the page belongs to, e.g. 'BDERS'.
+        title: The page title (must be unique within the space).
+        body_html: The page body in Confluence storage format (the same HTML
+            shape returned as 'body_storage_html' by the read tools).
+        parent_id: Optional numeric content ID of the parent page to nest under.
+    """
+    payload: dict = {
+        "type": "page",
+        "title": title,
+        "space": {"key": space_key},
+        "body": {"storage": {"value": body_html, "representation": "storage"}},
+    }
+    if parent_id:
+        payload["ancestors"] = [{"id": parent_id}]
+    data = _post("/wiki/rest/api/content", payload)
+    if isinstance(data, str):
+        return data
+
+    return _dump(
+        {
+            "id": data.get("id"),
+            "title": data.get("title"),
+            "space": (data.get("space", {}) or {}).get("key"),
+            "version": (data.get("version", {}) or {}).get("number"),
+            "url": f"https://{SITE}/wiki{(data.get('_links', {}) or {}).get('webui', '')}",
+        }
+    )
+
+
+@mcp.tool()
+def confluence_update_page(
+    page_id: str,
+    title: str,
+    body_html: str,
+    version: str = "",
+) -> str:
+    """Update an existing Confluence page's title and/or body.
+
+    Confluence requires the new version number to be exactly current + 1. If
+    'version' is omitted, the current version is read automatically and bumped.
+
+    Args:
+        page_id: The numeric content ID of the page to update.
+        title: The new (or unchanged) page title.
+        body_html: The new page body in Confluence storage format.
+        version: Optional explicit new version number; normally leave blank.
+
+    Uses the Confluence v2 pages API for the update -- the legacy v1
+    content-update endpoint is blocked on this site (returns 404).
+    """
+    if version:
+        new_version = int(version)
+    else:
+        current = _get(f"/wiki/api/v2/pages/{page_id}", {})
+        if isinstance(current, str):
+            return current
+        new_version = (current.get("version", {}) or {}).get("number", 0) + 1
+
+    payload = {
+        "id": page_id,
+        "status": "current",
+        "title": title,
+        "body": {"representation": "storage", "value": body_html},
+        "version": {"number": new_version},
+    }
+    data = _put(f"/wiki/api/v2/pages/{page_id}", payload)
+    if isinstance(data, str):
+        return data
+
+    webui = ((data.get("_links", {}) or {}).get("webui")) or ""
+    url = (
+        f"https://{SITE}/wiki{webui}"
+        if webui
+        else f"https://{SITE}/wiki/pages/viewpage.action?pageId={data.get('id')}"
+    )
+    return _dump(
+        {
+            "id": data.get("id"),
+            "title": data.get("title"),
+            "version": (data.get("version", {}) or {}).get("number"),
+            "url": url,
+        }
+    )
+
+
+@mcp.tool()
+def confluence_add_comment(page_id: str, body_html: str) -> str:
+    """Add a comment to a Confluence page.
+
+    Args:
+        page_id: The numeric content ID of the page to comment on.
+        body_html: The comment body in Confluence storage format, e.g. '<p>Hi</p>'.
+    """
+    payload = {
+        "type": "comment",
+        "container": {"id": page_id, "type": "page"},
+        "body": {"storage": {"value": body_html, "representation": "storage"}},
+    }
+    data = _post("/wiki/rest/api/content", payload)
+    if isinstance(data, str):
+        return data
+
+    return _dump(
+        {
+            "id": data.get("id"),
+            "type": data.get("type"),
+            "url": f"https://{SITE}/wiki{(data.get('_links', {}) or {}).get('webui', '')}",
+        }
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -486,6 +667,132 @@ def jira_get_changelog(issue_key: str, limit: int = 25) -> str:
         for entry in data.get("values", [])
     ]
     return _dump({"total": data.get("total", len(history)), "history": history})
+
+
+# --------------------------------------------------------------------------- #
+# Jira write tools
+# --------------------------------------------------------------------------- #
+@mcp.tool()
+def jira_create_issue(
+    project_key: str,
+    summary: str,
+    issue_type: str = "Task",
+    description: str = "",
+) -> str:
+    """Create a new Jira issue.
+
+    Args:
+        project_key: The project key the issue belongs to, e.g. 'BE'.
+        summary: The issue summary/title.
+        issue_type: The issue type name, e.g. 'Task', 'Bug', 'Story'. Default 'Task'.
+        description: Optional plain-text description (converted to ADF).
+
+    Note: projects that require custom fields on creation will reject this with
+    an HTTP 400 listing the missing fields. Use jira_list_fields to identify them.
+    """
+    fields: dict = {
+        "project": {"key": project_key},
+        "summary": summary,
+        "issuetype": {"name": issue_type},
+    }
+    if description:
+        fields["description"] = _text_to_adf(description)
+    data = _post("/rest/api/3/issue", {"fields": fields})
+    if isinstance(data, str):
+        return data
+
+    key = data.get("key")
+    return _dump(
+        {
+            "key": key,
+            "id": data.get("id"),
+            "url": f"https://{SITE}/browse/{key}" if key else None,
+        }
+    )
+
+
+@mcp.tool()
+def jira_add_comment(issue_key: str, body: str) -> str:
+    """Add a comment to a Jira issue.
+
+    Args:
+        issue_key: The issue key, e.g. 'BE-1234'.
+        body: The comment text (plain text, converted to ADF).
+    """
+    data = _post(
+        f"/rest/api/3/issue/{issue_key}/comment", {"body": _text_to_adf(body)}
+    )
+    if isinstance(data, str):
+        return data
+
+    return _dump(
+        {
+            "id": data.get("id"),
+            "created": data.get("created"),
+            "author": (data.get("author", {}) or {}).get("displayName"),
+            "url": f"https://{SITE}/browse/{issue_key}",
+        }
+    )
+
+
+@mcp.tool()
+def jira_transition_issue(issue_key: str, transition: str, comment: str = "") -> str:
+    """Move a Jira issue through its workflow (change its status).
+
+    Args:
+        issue_key: The issue key, e.g. 'BE-1234'.
+        transition: Either a numeric transition id, or a status/transition name
+            (e.g. 'In Progress', 'Done') resolved case-insensitively against the
+            transitions currently available for the issue.
+        comment: Optional plain-text comment added as part of the transition.
+    """
+    # Look up the transitions available right now for this issue.
+    avail = _get(f"/rest/api/3/issue/{issue_key}/transitions", {})
+    if isinstance(avail, str):
+        return avail
+    transitions = avail.get("transitions", []) or []
+
+    transition_id = None
+    if transition.isdigit():
+        transition_id = transition
+    else:
+        want = transition.strip().lower()
+        for t in transitions:
+            name = (t.get("name") or "").lower()
+            to_status = ((t.get("to", {}) or {}).get("name") or "").lower()
+            if want in (name, to_status):
+                transition_id = t.get("id")
+                break
+
+    if not transition_id:
+        options = [
+            {"id": t.get("id"), "name": t.get("name"), "to": (t.get("to", {}) or {}).get("name")}
+            for t in transitions
+        ]
+        return _dump(
+            {
+                "error": f"No transition matching '{transition}' for {issue_key}.",
+                "available_transitions": options,
+            }
+        )
+
+    payload: dict = {"transition": {"id": transition_id}}
+    if comment:
+        payload["update"] = {"comment": [{"add": {"body": _text_to_adf(comment)}}]}
+    result = _post(f"/rest/api/3/issue/{issue_key}/transitions", payload)
+    if isinstance(result, str):
+        return result
+
+    # The transition endpoint returns 204 No Content on success.
+    resolved = next((t for t in transitions if t.get("id") == transition_id), {})
+    return _dump(
+        {
+            "issue": issue_key,
+            "transition_applied": resolved.get("name"),
+            "new_status": (resolved.get("to", {}) or {}).get("name"),
+            "url": f"https://{SITE}/browse/{issue_key}",
+        }
+    )
 
 
 # --------------------------------------------------------------------------- #

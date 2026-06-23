@@ -1,4 +1,4 @@
-# atlassian-mcp (self-hosted, read-only)
+# atlassian-mcp (self-hosted)
 
 A small MCP server you own and run yourself. It talks **directly** to our
 Atlassian Cloud REST APIs (`autoclub.atlassian.net`) over HTTPS using *your own*
@@ -6,36 +6,50 @@ Personal API token. No third-party MCP relay; no app installed on the Atlassian
 instance. Each person runs their own copy with their own token, so all access is
 scoped to your individual Jira/Confluence permissions.
 
+It exposes both **read** tools (HTTP GET) and **write** tools (POST/PUT). All
+writes act as you, within your own permissions, and Claude Code prompts for
+approval before each write call.
+
 ## Tools
-All tools are **read-only** (HTTP GET).
 
 ### Jira
-| Tool | What it does |
-|------|--------------|
-| `jira_search` | Search Jira issues by JQL |
-| `jira_get_issue` | Get one issue by key (with description + comments) |
-| `jira_myself` | Current authenticated user (accountId/name/email) — for `currentUser()` JQL |
-| `jira_list_fields` | List all fields, mapping `customfield_xxxxx` → human names |
-| `jira_list_projects` | List/search projects visible to you |
-| `jira_get_transitions` | Workflow transitions currently available for an issue |
-| `jira_get_changelog` | Change history (who changed what, when) for an issue |
+| Tool | Access | What it does |
+|------|--------|--------------|
+| `jira_search` | read | Search Jira issues by JQL |
+| `jira_get_issue` | read | Get one issue by key (with description + comments) |
+| `jira_myself` | read | Current authenticated user (accountId/name/email) — for `currentUser()` JQL |
+| `jira_list_fields` | read | List all fields, mapping `customfield_xxxxx` → human names |
+| `jira_list_projects` | read | List/search projects visible to you |
+| `jira_get_transitions` | read | Workflow transitions currently available for an issue |
+| `jira_get_changelog` | read | Change history (who changed what, when) for an issue |
+| `jira_create_issue` | **write** | Create an issue (project key, summary, type, description) |
+| `jira_add_comment` | **write** | Add a comment to an issue |
+| `jira_transition_issue` | **write** | Move an issue through its workflow (by id or status name), optional comment |
 
 ### Jira Agile (boards & sprints)
-| Tool | What it does |
-|------|--------------|
-| `jira_get_boards` | List Agile boards (Scrum/Kanban) |
-| `jira_get_sprints` | List sprints for a board (Scrum boards only) |
-| `jira_sprint_issues` | List the issues in a sprint |
+| Tool | Access | What it does |
+|------|--------|--------------|
+| `jira_get_boards` | read | List Agile boards (Scrum/Kanban) |
+| `jira_get_sprints` | read | List sprints for a board (Scrum boards only) |
+| `jira_sprint_issues` | read | List the issues in a sprint |
 
 ### Confluence
-| Tool | What it does |
-|------|--------------|
-| `confluence_search` | Search Confluence by CQL |
-| `confluence_get_page` | Get one page/blog by ID (with body) |
-| `confluence_get_page_by_title` | Get a page by space key + exact title (with body) |
-| `confluence_list_spaces` | List spaces visible to you |
-| `confluence_get_page_children` | List immediate child pages of a page |
-| `confluence_get_comments` | List comments on a page (with bodies) |
+| Tool | Access | What it does |
+|------|--------|--------------|
+| `confluence_search` | read | Search Confluence by CQL |
+| `confluence_get_page` | read | Get one page/blog by ID (with body) |
+| `confluence_get_page_by_title` | read | Get a page by space key + exact title (with body) |
+| `confluence_list_spaces` | read | List spaces visible to you |
+| `confluence_get_page_children` | read | List immediate child pages of a page |
+| `confluence_get_comments` | read | List comments on a page (with bodies) |
+| `confluence_create_page` | **write** | Create a page (space key, title, storage-format HTML, optional parent) |
+| `confluence_update_page` | **write** | Update a page's title/body (auto-increments version) |
+| `confluence_add_comment` | **write** | Add a comment to a page |
+
+> **Body formats for writes:** Jira `description`/`comment` take plain text (the
+> server wraps it in Atlassian Document Format for you). Confluence `body_html`
+> takes Confluence **storage format** — the same HTML shape the read tools return
+> as `body_storage_html`.
 
 ## Prerequisites
 - **Python 3.12+** with the Windows `py` launcher.
@@ -117,10 +131,8 @@ are in the Windows store too.
   Prefer passing it via the `--env` registration above rather than hard-coding.
   Note: `claude mcp add` stores the value in plaintext in your `.claude.json`,
   so don't sync/commit that file anywhere shared, and rotate the token if it leaks.
-- This server is **read-only**: it exposes no create/update/delete tools.
+- This server can **write** (create issues/pages, add comments, transition issues).
+  Writes act as you and are scoped to your own Jira/Confluence permissions, and
+  Claude Code prompts for approval before each write call — but there is no
+  built-in undo, so review what a tool is about to do before approving it.
 - All traffic is your machine -> `https://autoclub.atlassian.net` only.
-
-## Adding write tools later
-Add new `@mcp.tool()` functions that issue `POST`/`PUT` (e.g. via a `_post` helper
-mirroring `_get`). Keep them in a separate, clearly-named server if you want to
-preserve a read-only build.
